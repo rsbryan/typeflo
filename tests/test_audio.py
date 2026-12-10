@@ -7,7 +7,8 @@ import wave
 HAS_NUMPY = importlib.util.find_spec("numpy") is not None
 if HAS_NUMPY:
     import numpy as np
-    from dictate.audio import SAMPLE_RATE, read_wav, trim_silence
+    from dictate.audio import (SAMPLE_RATE, TAIL_MAX_SECONDS, TAIL_QUIET_SECONDS, read_wav, tail_finished,
+                               trim_silence)
 
 
 @unittest.skipUnless(HAS_NUMPY, "numpy is not installed")
@@ -21,6 +22,15 @@ class AudioTests(unittest.TestCase):
                                   np.ones(3200) * 0.1, np.zeros(16000)]).astype(np.float32)
         trimmed = trim_silence(samples)
         np.testing.assert_array_equal(trimmed, samples[14080:32320])
+
+    def test_tail_waits_for_quiet_after_release(self):
+        released = 100.0
+        self.assertFalse(tail_finished(released + TAIL_QUIET_SECONDS / 2, released, released - 5))
+        self.assertTrue(tail_finished(released + TAIL_QUIET_SECONDS, released, released - 5))
+        still_speaking = released + TAIL_QUIET_SECONDS
+        self.assertFalse(tail_finished(still_speaking + 0.01, released, still_speaking))
+        self.assertTrue(tail_finished(still_speaking + TAIL_QUIET_SECONDS, released, still_speaking))
+        self.assertTrue(tail_finished(released + TAIL_MAX_SECONDS, released, released + TAIL_MAX_SECONDS))
 
     def test_partial_frame_retained(self):
         samples = np.ones(401, dtype=np.float32) * 0.1

@@ -7,6 +7,8 @@ LINE_BREAKS = "\n\r"
 NO_SPACE_BEFORE = " \t([{\"'“‘/-"
 NO_SPACE_AFTER = " \t,.;:!?)]}\"'”’/-"
 CONTINUATION = ",;:)]}"
+RETURN_KEYS = (36, 76)
+SPACE_KEY = 49
 
 
 def read_context(pid):
@@ -56,6 +58,22 @@ def _string(AS, element, location, length):
         logging.debug("context: string for range failed (%s)", error)
         return None
     return str(text)
+
+
+def assumed_context(last_paste, last_typed):
+    """Guess (before, after) from the previous dictation when the app does not expose its text.
+
+    last_typed is the key code of the last key typed since that paste, or None if nothing was typed.
+    """
+    if not last_paste:
+        return None
+    if last_typed is None:
+        return last_paste, ""
+    if last_typed in RETURN_KEYS:
+        return "\n", ""
+    if last_typed == SPACE_KEY:
+        return last_paste + " ", ""
+    return None
 
 
 def fit_to_context(text, before, after, dictionary=()):

@@ -43,7 +43,7 @@ class Worker(Thread):
                     self.events.put(("started", (session, (perf_counter() - pressed_at) * 1000)))
                 elif command == "stop":
                     session, released_at, held_ms = payload
-                    samples = self.recorder.stop()
+                    samples = self.recorder.finish(released_at)
                     stopped = perf_counter()
                     result = self.pipeline.process(samples)
                     result.timings.update(capture_stop_ms=round((stopped - released_at) * 1000, 2),

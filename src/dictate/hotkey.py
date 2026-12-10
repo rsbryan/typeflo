@@ -62,6 +62,7 @@ class HoldHotkey:
         self._loop = None
         self._thread = None
         self._failed = False
+        self.last_typed = None
 
     def capture(self):
         self._capture = set()
@@ -113,7 +114,12 @@ class HoldHotkey:
         if pressed and (hold or toggle) and code in (self._keys | self._toggle_keys):
             self._consumed.add(code)
             consumed = True
-        return None if consumed or single else event
+        if consumed or single:
+            return None
+        if event_type == Quartz.kCGEventKeyDown and not (
+                Quartz.CGEventGetFlags(event) & Quartz.kCGEventFlagMaskCommand):
+            self.last_typed = code
+        return event
 
     def transition(self, pressed: bool):
         with self._lock:

@@ -1,12 +1,20 @@
 import unittest
 
-from dictate.context import fit_to_context
+from dictate.context import assumed_context, fit_to_context
 
 
 class FitToContextTests(unittest.TestCase):
     def test_unknown_context_leaves_text_alone(self):
         self.assertEqual(fit_to_context("Hello there.", None, None), "Hello there.")
         self.assertEqual(fit_to_context("Hello there.", "", ""), "Hello there.")
+
+    def test_assumed_context_follows_the_previous_dictation(self):
+        self.assertIsNone(assumed_context("", None))
+        self.assertIsNone(assumed_context("First thought.", 0))
+        self.assertEqual(fit_to_context("Second thought.", *assumed_context("First thought.", None)), " Second thought.")
+        self.assertEqual(fit_to_context("Second thought.", *assumed_context("First thought.", 49)), "Second thought.")
+        self.assertEqual(fit_to_context("Second thought.", *assumed_context("First thought.", 36)), "Second thought.")
+        self.assertEqual(fit_to_context("And more.", *assumed_context("no ending yet", None)), " and more.")
 
     def test_word_inserted_mid_sentence(self):
         self.assertEqual(fit_to_context("Simply.", "the word would ", "be uppercase"), "simply ")

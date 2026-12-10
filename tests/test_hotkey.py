@@ -7,6 +7,7 @@ from dictate.hotkey import HoldHotkey, hotkey_label, parse_hotkey
 
 FLAGS_CHANGED, KEY_DOWN, KEY_UP = 12, 10, 11
 FN_FLAG = 1 << 23
+COMMAND_FLAG = 1 << 20
 FN, SPACE, ESC, ALT_R, CTRL_L = 63, 49, 53, 61, 59
 
 
@@ -21,6 +22,7 @@ def make_key(hotkey="fn", toggle="fn+space"):
     key._pressed, key._consumed = set(), set()
     key._capture = None
     key._lock = Lock()
+    key.last_typed = None
     return key
 
 
@@ -34,6 +36,7 @@ class HotkeyTests(unittest.TestCase):
             kCGKeyboardEventKeycode=0, kCGEventFlagsChanged=FLAGS_CHANGED,
             kCGEventKeyDown=KEY_DOWN, kCGEventKeyUp=KEY_UP,
             kCGEventSourceStateHIDSystemState=1, kCGEventFlagMaskSecondaryFn=FN_FLAG,
+            kCGEventFlagMaskCommand=COMMAND_FLAG,
         )
         patcher = patch.dict("sys.modules", {"Quartz": quartz})
         patcher.start()
@@ -44,6 +47,18 @@ class HotkeyTests(unittest.TestCase):
 
     def tap(self, key, code, pressed):
         return key._intercept(KEY_DOWN if pressed else KEY_UP, {"code": code})
+
+    def test_last_typed_ignores_shortcuts_and_dictation_keys(self):
+        key = make_key()
+        self.fn(key, True)
+        self.tap(key, SPACE, True)
+        self.tap(key, SPACE, False)
+        self.fn(key, False)
+        self.assertIsNone(key.last_typed)
+        key._intercept(KEY_DOWN, {"code": 9, "flags": COMMAND_FLAG})
+        self.assertIsNone(key.last_typed)
+        self.tap(key, 36, True)
+        self.assertEqual(key.last_typed, 36)
 
     def test_repeats_and_stray_releases(self):
         key = make_key()

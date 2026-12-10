@@ -1,14 +1,19 @@
 from pathlib import Path
 from threading import Lock
+from time import perf_counter, sleep
 import wave
 
 import numpy as np
 
 SAMPLE_RATE = 16_000
 MAX_SECONDS = 120
+SPEECH_THRESHOLD = 0.008
+TAIL_QUIET_SECONDS = 0.25
+TAIL_MAX_SECONDS = 1.0
+TAIL_POLL_SECONDS = 0.01
 
 
-def trim_silence(samples: np.ndarray, threshold: float = 0.008) -> np.ndarray:
+def trim_silence(samples: np.ndarray, threshold: float = SPEECH_THRESHOLD) -> np.ndarray:
     samples = np.asarray(samples, dtype=np.float32).reshape(-1)
     if not len(samples):
         return samples
@@ -22,6 +27,13 @@ def trim_silence(samples: np.ndarray, threshold: float = 0.008) -> np.ndarray:
     start = max(0, int(active[0]) * frame - padding)
     end = min(len(samples), (int(active[-1]) + 1) * frame + padding)
     return samples[start:end]
+
+
+def tail_finished(now: float, released_at: float, last_speech_at: float) -> bool:
+    """Whether capture can end: the speaker has been quiet since release, or the tail limit is reached."""
+    if now - released_at >= TAIL_MAX_SECONDS:
+        return True
+    return now - max(released_at, last_speech_at) >= TAIL_QUIET_SECONDS
 
 
 def read_wav(path: Path) -> np.ndarray:
@@ -44,6 +56,7 @@ class Recorder:
         self._samples = 0
         self._overflow = False
         self.level = 0.0
+        self._last_speech_at = 0.0
         self._stream = sd.InputStream(
             device=device,
             samplerate=SAMPLE_RATE,
@@ -56,7 +69,10 @@ class Recorder:
 
     def _callback(self, data, frames, time_info, status):
         with self._lock:
-            self.level = min(1.0, float(np.sqrt(np.mean(data ** 2))) * 8)
+            rms = float(np.sqrt(np.mean(data ** 2)))
+            self.level = min(1.0, rms * 8)
+            if rms >= SPEECH_THRESHOLD:
+                self._last_speech_at = perf_counter()
             self._overflow |= bool(status.input_overflow)
             remaining = MAX_SECONDS * SAMPLE_RATE - self._samples
             if remaining > 0:
@@ -70,6 +86,12 @@ class Recorder:
             self._samples = 0
             self._overflow = False
         self._stream.start()
+
+    def finish(self, released_at: float) -> np.ndarray:
+        """Stop after the words still being spoken at release have been captured."""
+        while not tail_finished(perf_counter(), released_at, self._last_speech_at):
+            sleep(TAIL_POLL_SECONDS)
+        return self.stop()
 
     def stop(self) -> np.ndarray:
         self._stream.abort()

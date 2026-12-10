@@ -21,7 +21,7 @@ from .config import DATA_PATH, save_config, validate_config
 from .engine import Worker
 from .history import History
 from .hotkey import HoldHotkey, hotkey_label
-from .context import fit_to_context, read_context
+from .context import assumed_context, fit_to_context, read_context
 from .inject import Injector
 from .models import CATALOG, catalog
 from .native import Hub, Overlay, RESOURCES, install_edit_menu, launch_at_login, microphones, permissions, request_permission
@@ -70,6 +70,7 @@ class TypefloApp(rumps.App):
         self.pressed_at = 0.0
         self.capture_start_ms = 0.0
         self.paste_finished_at = None
+        self.last_paste = (None, "")
         self.application = ""
         self.startup = {}
         self.memory_gb = 0
@@ -242,11 +243,19 @@ class TypefloApp(rumps.App):
     def paste_text(self, text):
         front = AK.NSWorkspace.sharedWorkspace().frontmostApplication()
         if front and front.processIdentifier() != os.getpid():
-            context = read_context(front.processIdentifier())
-            logging.info("context %s", "read" if context else "unavailable")
+            pid = front.processIdentifier()
+            context = read_context(pid)
+            source = "read" if context else "unavailable"
+            if not context and self.hotkey and self.last_paste[0] == pid:
+                context = assumed_context(self.last_paste[1], self.hotkey.last_typed)
+                source = "assumed" if context else source
+            logging.info("context %s", source)
             if context:
                 text = fit_to_context(text, *context, self.config.personal_dictionary)
+            self.last_paste = (pid, text)
         self.injector.paste(text)
+        if self.hotkey:
+            self.hotkey.last_typed = None
         self.paste_finished_at = perf_counter()
         self.state = "processing"
         return text
