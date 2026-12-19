@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import plistlib
 import subprocess
@@ -52,23 +53,44 @@ def microphones():
         for device in sd.query_devices() if device["max_input_channels"] > 0]
 
 
-def login_agent(bundle):
-    """launchd job that starts Typeflo at login and restarts it after a crash or kill, but not after Quit."""
-    return {"Label": "local.typeflo.login", "ProgramArguments": [str(Path(bundle) / "Contents/MacOS/Typeflo")],
-            "RunAtLoad": True, "KeepAlive": {"SuccessfulExit": False}, "ProcessType": "Interactive"}
+LOGIN_LABEL = "local.typeflo.login"
+WATCHDOG_LABEL = "local.typeflo.watchdog"
+WATCHDOG_SECONDS = 30
+RUNNING_MARKER = "Library/Application Support/Typeflo/running"
+
+
+def login_agents(bundle):
+    """launchd jobs: one opens Typeflo at login, one reopens it when it died without a clean exit.
+
+    The running marker exists while the app runs and is removed on Quit, so a deliberate Quit stays quit.
+    """
+    executable = str(Path(bundle) / "Contents/MacOS/Typeflo")
+    pattern = "[" + executable[0] + "]" + executable[1:]
+    check = f'[ -e "$HOME/{RUNNING_MARKER}" ] && ! pgrep -qf "{pattern}" && open -g "{bundle}"; exit 0'
+    return {
+        LOGIN_LABEL: {"Label": LOGIN_LABEL, "ProgramArguments": ["/usr/bin/open", "-g", str(bundle)], "RunAtLoad": True},
+        WATCHDOG_LABEL: {"Label": WATCHDOG_LABEL, "ProgramArguments": ["/bin/sh", "-c", check],
+                         "StartInterval": WATCHDOG_SECONDS},
+    }
 
 
 def launch_at_login(enabled):
     bundle = Path(sys.executable).resolve().parents[2] if getattr(sys, "frozen", False) else None
     if not bundle or bundle.suffix != ".app":
         raise ValueError("Install Typeflo.app before enabling launch at login")
-    path = Path.home() / "Library/LaunchAgents/local.typeflo.login.plist"
-    path.parent.mkdir(parents=True, exist_ok=True)
-    if enabled:
-        with path.open("wb") as file:
-            plistlib.dump(login_agent(bundle), file)
-    elif path.exists():
-        path.unlink()
+    folder = Path.home() / "Library/LaunchAgents"
+    folder.mkdir(parents=True, exist_ok=True)
+    domain = f"gui/{os.getuid()}"
+    for label, job in login_agents(bundle).items():
+        path = folder / f"{label}.plist"
+        if enabled:
+            if not path.exists() or plistlib.loads(path.read_bytes()) != job:
+                path.write_bytes(plistlib.dumps(job))
+                subprocess.run(["launchctl", "bootout", f"{domain}/{label}"], capture_output=True)
+                subprocess.run(["launchctl", "bootstrap", domain, str(path)], capture_output=True)
+        elif path.exists():
+            subprocess.run(["launchctl", "bootout", f"{domain}/{label}"], capture_output=True)
+            path.unlink()
 
 
 class Bridge(NSObject):

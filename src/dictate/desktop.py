@@ -530,6 +530,7 @@ class TypefloApp(rumps.App):
     def exit_on_signal(self, number, frame):
         logging.warning("exiting on signal %s", signal.Signals(number).name)
         self.cleanup()
+        self.running_marker.touch()
         os._exit(128 + number)
 
     def quit(self, _):

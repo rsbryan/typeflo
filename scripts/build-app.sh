@@ -33,18 +33,7 @@ if [ "${1:-install}" = "install" ]; then
   pkill -f "Typeflo.app/Contents/MacOS/Typeflo" 2>/dev/null || true
   rm -rf /Applications/Typeflo.app
   cp -R dist/Typeflo.app /Applications/Typeflo.app
-  agent="gui/$(id -u)/local.typeflo.login"
-  plist="$HOME/Library/LaunchAgents/local.typeflo.login.plist"
-  if [ -f "$plist" ]; then
-    # Run under launchd so a crash or kill restarts the app.
-    launchctl bootout "$agent" 2>/dev/null || true
-    /usr/libexec/PlistBuddy -c "Delete :ProgramArguments" -c "Add :ProgramArguments array" \
-      -c "Add :ProgramArguments:0 string /Applications/Typeflo.app/Contents/MacOS/Typeflo" \
-      -c "Delete :KeepAlive" -c "Add :KeepAlive dict" -c "Add :KeepAlive:SuccessfulExit bool false" "$plist" >/dev/null 2>&1 || true
-    launchctl bootstrap "gui/$(id -u)" "$plist"
-  else
-    open /Applications/Typeflo.app
-  fi
+  open /Applications/Typeflo.app
   printf 'Installed and launched /Applications/Typeflo.app\n'
 else
   printf 'Built %s/dist/Typeflo.app\n' "$PWD"
