@@ -26,15 +26,33 @@ class PipelineTests(unittest.TestCase):
         self.pipeline.cleaner.clean.side_effect = RuntimeError("model failed")
         with patch.dict("sys.modules", {"dictate.audio": self.audio}), self.assertLogs(level="ERROR"):
             result = self.pipeline.process([0] * 16000)
-        self.assertEqual(result.text, result.raw)
+        self.assertEqual(result.text, "Please call Sarah tomorrow")
         self.assertEqual(result.cleanup_status, "error_fallback")
 
     def test_disabled_cleanup(self):
         self.pipeline.cleaner = None
         with patch.dict("sys.modules", {"dictate.audio": self.audio}):
             result = self.pipeline.process([0] * 16000)
-        self.assertEqual(result.text, result.raw)
+        self.assertEqual(result.raw, "Um please call Sarah tomorrow")
+        self.assertEqual(result.text, "Please call Sarah tomorrow")
         self.assertEqual(result.cleanup_status, "disabled")
+
+    def test_verbatim_keeps_fillers(self):
+        self.pipeline.cleaner = None
+        self.pipeline.config = SimpleNamespace(style="verbatim", snippets=())
+        with patch.dict("sys.modules", {"dictate.audio": self.audio}):
+            result = self.pipeline.process([0] * 16000)
+        self.assertEqual(result.text, result.raw)
+
+    def test_early_transcript_reused_only_when_audio_is_unchanged(self):
+        self.pipeline.cleaner = None
+        with patch.dict("sys.modules", {"dictate.audio": self.audio}):
+            early = self.pipeline.transcribe([0] * 16000)
+            same = self.pipeline.process([0] * 16000, early)
+            longer = self.pipeline.process([0] * 16320, early)
+        self.assertTrue(same.timings["asr_reused"])
+        self.assertFalse(longer.timings["asr_reused"])
+        self.assertEqual(self.pipeline.asr.transcribe.call_count, 2)
 
     def test_empty_transcript_does_not_invoke_cleanup(self):
         self.pipeline.asr.transcribe.return_value = ""

@@ -34,18 +34,31 @@ class Worker(Thread):
                 elif command == "start":
                     session, pressed_at, config = payload
                     device = None if config.microphone == "default" else config.microphone
-                    if self.recorder is None or microphone != config.microphone:
+                    if self.recorder is not None and microphone != config.microphone:
+                        self.recorder.close()
+                        self.recorder = None
+                    try:
+                        if self.recorder is None:
+                            self.recorder = Recorder(device)
+                            microphone = config.microphone
+                        self.recorder.start()
+                    except Exception:
+                        logging.exception("Microphone start failed; reopening it")
                         if self.recorder:
                             self.recorder.close()
+                        self.recorder = None
                         self.recorder = Recorder(device)
                         microphone = config.microphone
-                    self.recorder.start()
+                        self.recorder.start()
                     self.events.put(("started", (session, (perf_counter() - pressed_at) * 1000)))
                 elif command == "stop":
                     session, released_at, held_ms = payload
+                    # Transcribe what is already captured while the tail is still being recorded;
+                    # the result is reused when the tail adds nothing.
+                    early = self.pipeline.transcribe(self.recorder.snapshot())
                     samples = self.recorder.finish(released_at)
                     stopped = perf_counter()
-                    result = self.pipeline.process(samples)
+                    result = self.pipeline.process(samples, early)
                     result.timings.update(capture_stop_ms=round((stopped - released_at) * 1000, 2),
                                           capture_hold_ms=round(held_ms, 2))
                     self.events.put(("result", (session, result, released_at, perf_counter())))

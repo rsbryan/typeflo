@@ -52,6 +52,12 @@ def microphones():
         for device in sd.query_devices() if device["max_input_channels"] > 0]
 
 
+def login_agent(bundle):
+    """launchd job that starts Typeflo at login and restarts it after a crash or kill, but not after Quit."""
+    return {"Label": "local.typeflo.login", "ProgramArguments": [str(Path(bundle) / "Contents/MacOS/Typeflo")],
+            "RunAtLoad": True, "KeepAlive": {"SuccessfulExit": False}, "ProcessType": "Interactive"}
+
+
 def launch_at_login(enabled):
     bundle = Path(sys.executable).resolve().parents[2] if getattr(sys, "frozen", False) else None
     if not bundle or bundle.suffix != ".app":
@@ -60,8 +66,7 @@ def launch_at_login(enabled):
     path.parent.mkdir(parents=True, exist_ok=True)
     if enabled:
         with path.open("wb") as file:
-            plistlib.dump({"Label": "local.typeflo.login", "ProgramArguments": ["/usr/bin/open", "-g", str(bundle)],
-                          "RunAtLoad": True}, file)
+            plistlib.dump(login_agent(bundle), file)
     elif path.exists():
         path.unlink()
 

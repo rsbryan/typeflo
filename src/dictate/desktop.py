@@ -1,4 +1,5 @@
 from dataclasses import asdict
+import faulthandler
 import fcntl
 import json
 import logging
@@ -6,6 +7,7 @@ import os
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from queue import Empty, Queue
+import signal
 import subprocess
 import sys
 from threading import Thread
@@ -16,6 +18,7 @@ from Foundation import NSURL
 import objc
 import rumps
 
+from .app import AlreadyRunning
 from .audio import MAX_SECONDS
 from .config import DATA_PATH, save_config, validate_config
 from .engine import Worker
@@ -54,10 +57,21 @@ class TypefloApp(rumps.App):
         try:
             fcntl.flock(self.instance_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
-            raise RuntimeError("Typeflo is already running. Open it from the menu bar.") from error
+            raise AlreadyRunning("Typeflo is already running. Open it from the menu bar.") from error
         log = RotatingFileHandler(data_path / "typeflo.log", maxBytes=2_000_000, backupCount=2)
         log.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
         logging.getLogger().addHandler(log)
+        self.crash_log = (data_path / "crash.log").open("a")
+        faulthandler.enable(self.crash_log)
+        self.running_marker = data_path / "running"
+        if self.running_marker.exists():
+            logging.warning("previous session ended without a clean exit (crashed or was killed)")
+        self.running_marker.touch()
+        for number in (signal.SIGTERM, signal.SIGHUP):
+            signal.signal(number, self.exit_on_signal)
+        logging.info("started pid=%s permissions=%s", os.getpid(), json.dumps(permissions()))
+        if config.launch_at_login and getattr(sys, "frozen", False):
+            launch_at_login(True)
         self.history = History(data_path / "history.sqlite3")
         self.incoming = Queue()
         self.worker = Worker()
@@ -509,7 +523,14 @@ class TypefloApp(rumps.App):
         self.worker.commands.put(("quit", None))
         self.worker.join(timeout=2)
         self.history.close()
+        self.running_marker.unlink(missing_ok=True)
+        logging.info("exited cleanly")
         self.instance_lock.close()
+
+    def exit_on_signal(self, number, frame):
+        logging.warning("exiting on signal %s", signal.Signals(number).name)
+        self.cleanup()
+        os._exit(128 + number)
 
     def quit(self, _):
         if self.injector.pending:

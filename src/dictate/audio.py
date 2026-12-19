@@ -1,5 +1,7 @@
+import logging
+import math
 from pathlib import Path
-from threading import Lock
+from threading import Lock, Thread
 from time import perf_counter, sleep
 import wave
 
@@ -11,6 +13,8 @@ SPEECH_THRESHOLD = 0.008
 TAIL_QUIET_SECONDS = 0.25
 TAIL_MAX_SECONDS = 1.0
 TAIL_POLL_SECONDS = 0.01
+LEVEL_FLOOR_DB = -55.0
+LEVEL_CEILING_DB = -15.0
 
 
 def trim_silence(samples: np.ndarray, threshold: float = SPEECH_THRESHOLD) -> np.ndarray:
@@ -30,10 +34,18 @@ def trim_silence(samples: np.ndarray, threshold: float = SPEECH_THRESHOLD) -> np
 
 
 def tail_finished(now: float, released_at: float, last_speech_at: float) -> bool:
-    """Whether capture can end: the speaker has been quiet since release, or the tail limit is reached."""
+    """Whether capture can end: the speaker has gone quiet, or the tail limit after release is reached."""
     if now - released_at >= TAIL_MAX_SECONDS:
         return True
-    return now - max(released_at, last_speech_at) >= TAIL_QUIET_SECONDS
+    return now - last_speech_at >= TAIL_QUIET_SECONDS
+
+
+def meter_level(rms: float) -> float:
+    """Loudness as 0..1 on a decibel scale, so ordinary speech moves the meter across its range."""
+    if rms <= 0:
+        return 0.0
+    decibels = 20 * math.log10(rms)
+    return min(1.0, max(0.0, (decibels - LEVEL_FLOOR_DB) / (LEVEL_CEILING_DB - LEVEL_FLOOR_DB)))
 
 
 def read_wav(path: Path) -> np.ndarray:
@@ -57,20 +69,24 @@ class Recorder:
         self._overflow = False
         self.level = 0.0
         self._last_speech_at = 0.0
-        self._stream = sd.InputStream(
-            device=device,
-            samplerate=SAMPLE_RATE,
-            channels=1,
-            dtype="float32",
-            blocksize=320,
-            latency="low",
-            callback=self._callback,
-        )
+        self._recording = False
+        self._closing = None
+        options = dict(device=device, samplerate=SAMPLE_RATE, channels=1, dtype="float32", blocksize=320,
+                       latency="low", callback=self._callback)
+        try:
+            self._stream = sd.InputStream(**options)
+        except sd.PortAudioError:
+            logging.warning("Microphone failed to open; resetting the audio system and retrying")
+            sd._terminate()
+            sd._initialize()
+            self._stream = sd.InputStream(**options)
 
     def _callback(self, data, frames, time_info, status):
         with self._lock:
+            if not self._recording:
+                return
             rms = float(np.sqrt(np.mean(data ** 2)))
-            self.level = min(1.0, rms * 8)
+            self.level = meter_level(rms)
             if rms >= SPEECH_THRESHOLD:
                 self._last_speech_at = perf_counter()
             self._overflow |= bool(status.input_overflow)
@@ -80,12 +96,25 @@ class Recorder:
                 self._chunks.append(chunk)
                 self._samples += len(chunk)
 
+    def _settle(self):
+        if self._closing:
+            self._closing.join()
+            self._closing = None
+
     def start(self):
+        self._settle()
         with self._lock:
             self._chunks = []
             self._samples = 0
             self._overflow = False
+            self._last_speech_at = 0.0
+            self._recording = True
         self._stream.start()
+
+    def snapshot(self) -> np.ndarray:
+        """The audio captured so far, without stopping."""
+        with self._lock:
+            return np.concatenate(self._chunks) if self._chunks else np.empty(0, dtype=np.float32)
 
     def finish(self, released_at: float) -> np.ndarray:
         """Stop after the words still being spoken at release have been captured."""
@@ -94,14 +123,20 @@ class Recorder:
         return self.stop()
 
     def stop(self) -> np.ndarray:
-        self._stream.abort()
-        self.level = 0.0
         with self._lock:
+            self._recording = False
+            self.level = 0.0
             chunks, self._chunks = self._chunks, []
+        # Closing the device takes over 100 ms, so it happens off the path to the transcript.
+        self._settle()
+        self._closing = Thread(target=self._stream.abort, name="typeflo-mic-close", daemon=True)
+        self._closing.start()
+        with self._lock:
             if self._overflow:
                 raise RuntimeError("Microphone input overflowed; please dictate again")
         return np.concatenate(chunks) if chunks else np.empty(0, dtype=np.float32)
 
     def close(self):
+        self._settle()
         self._stream.abort()
         self._stream.close()

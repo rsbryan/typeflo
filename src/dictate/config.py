@@ -19,7 +19,7 @@ class Config:
     hands_free_hotkey: str = "fn+space"
     asr_model: str = "mlx-community/parakeet-tdt-0.6b-v2"
     llm_model: str = "mlx-community/Qwen2.5-3B-Instruct-4bit"
-    llm_enabled: bool = True
+    llm_enabled: bool = False
     personal_dictionary: tuple[str, ...] = ()
     snippets: tuple[dict, ...] = ()
     style: str = "clean"

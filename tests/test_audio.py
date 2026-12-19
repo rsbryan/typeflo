@@ -7,8 +7,8 @@ import wave
 HAS_NUMPY = importlib.util.find_spec("numpy") is not None
 if HAS_NUMPY:
     import numpy as np
-    from dictate.audio import (SAMPLE_RATE, TAIL_MAX_SECONDS, TAIL_QUIET_SECONDS, read_wav, tail_finished,
-                               trim_silence)
+    from dictate.audio import (SAMPLE_RATE, TAIL_MAX_SECONDS, TAIL_QUIET_SECONDS, meter_level, read_wav,
+                               tail_finished, trim_silence)
 
 
 @unittest.skipUnless(HAS_NUMPY, "numpy is not installed")
@@ -23,14 +23,22 @@ class AudioTests(unittest.TestCase):
         trimmed = trim_silence(samples)
         np.testing.assert_array_equal(trimmed, samples[14080:32320])
 
-    def test_tail_waits_for_quiet_after_release(self):
+    def test_tail_ends_once_the_speaker_is_quiet(self):
         released = 100.0
-        self.assertFalse(tail_finished(released + TAIL_QUIET_SECONDS / 2, released, released - 5))
-        self.assertTrue(tail_finished(released + TAIL_QUIET_SECONDS, released, released - 5))
-        still_speaking = released + TAIL_QUIET_SECONDS
+        self.assertTrue(tail_finished(released, released, released - TAIL_QUIET_SECONDS))
+        self.assertFalse(tail_finished(released, released, released - TAIL_QUIET_SECONDS / 2))
+        self.assertTrue(tail_finished(released + TAIL_QUIET_SECONDS / 2, released, released - TAIL_QUIET_SECONDS / 2))
+        still_speaking = released + 0.4
         self.assertFalse(tail_finished(still_speaking + 0.01, released, still_speaking))
-        self.assertTrue(tail_finished(still_speaking + TAIL_QUIET_SECONDS, released, still_speaking))
         self.assertTrue(tail_finished(released + TAIL_MAX_SECONDS, released, released + TAIL_MAX_SECONDS))
+
+    def test_meter_spreads_speech_across_its_range(self):
+        self.assertEqual(meter_level(0), 0)
+        self.assertEqual(meter_level(0.001), 0)
+        self.assertEqual(meter_level(0.5), 1)
+        quiet, normal, loud = meter_level(0.01), meter_level(0.03), meter_level(0.1)
+        self.assertTrue(0.3 < quiet < normal < loud < 0.9)
+        self.assertGreater(loud - quiet, 0.4)
 
     def test_partial_frame_retained(self):
         samples = np.ones(401, dtype=np.float32) * 0.1

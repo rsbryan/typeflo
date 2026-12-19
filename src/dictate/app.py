@@ -18,6 +18,23 @@ class Result:
     cleanup_status: str = "disabled"
 
 
+@dataclass
+class Transcript:
+    trimmed: object
+    raw: str
+    milliseconds: float
+
+
+def _same_audio(first, second) -> bool:
+    import numpy as np
+
+    return np.array_equal(first, second)
+
+
+class AlreadyRunning(RuntimeError):
+    pass
+
+
 class Pipeline:
     def __init__(self, config: Config, previous=None):
         from .asr import ASR
@@ -43,19 +60,30 @@ class Pipeline:
         }
         logging.info("startup %s", json.dumps(self.startup))
 
-    def process(self, samples) -> Result:
+    def transcribe(self, samples) -> Transcript:
+        from .audio import trim_silence
+
+        started = perf_counter()
+        trimmed = trim_silence(samples)
+        raw = self.asr.transcribe(trimmed)
+        return Transcript(trimmed, raw, round((perf_counter() - started) * 1000, 2))
+
+    def process(self, samples, early: Transcript | None = None) -> Result:
         from .audio import SAMPLE_RATE, trim_silence
+        from .cleanup import strip_fillers
 
         started = perf_counter()
         trimmed = trim_silence(samples)
         vad_done = perf_counter()
         result = Result()
-        result.raw = self.asr.transcribe(trimmed)
+        reused = early is not None and _same_audio(early.trimmed, trimmed)
+        result.raw = early.raw if reused else self.asr.transcribe(trimmed)
         asr_done = perf_counter()
-        result.text = result.raw
-        if self.cleaner and result.raw:
+        style = getattr(getattr(self, "config", None), "style", "clean")
+        result.text = result.raw if style == "verbatim" else strip_fillers(result.raw)
+        if self.cleaner and result.text:
             try:
-                cleaned = self.cleaner.clean(result.raw)
+                cleaned = self.cleaner.clean(result.text)
                 result.text = cleaned.text
                 result.cleanup_status = cleaned.status
             except Exception:
@@ -71,7 +99,8 @@ class Pipeline:
             "audio_s": round(len(samples) / SAMPLE_RATE, 3),
             "trimmed_s": round(len(trimmed) / SAMPLE_RATE, 3),
             "vad_ms": round((vad_done - started) * 1000, 2),
-            "asr_ms": round((asr_done - vad_done) * 1000, 2),
+            "asr_ms": early.milliseconds if reused else round((asr_done - vad_done) * 1000, 2),
+            "asr_reused": reused,
             "cleanup_ms": round((done - asr_done) * 1000, 2),
             "pipeline_ms": round((done - started) * 1000, 2),
         }
@@ -130,6 +159,9 @@ def main(argv=None) -> int:
             run_app(config, args.config, args.smoke_ui)
     except KeyboardInterrupt:
         return 130
+    except AlreadyRunning as error:
+        logging.info("%s", error)
+        return 0
     except Exception as error:
         logging.error("%s", error)
         return 1

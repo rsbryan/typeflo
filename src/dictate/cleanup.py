@@ -32,6 +32,31 @@ the spelling of matching spoken names or words, never to add content.
 Personal dictionary (JSON): """
 
 
+FILLER = re.compile(r"(?<![\w'’-])(?:u+m+|u+h+m*|h+m+|m{2,})(?![\w'’-])(?P<punctuation>[,.!?…]*)\s*", re.IGNORECASE)
+SENTENCE_END = ".!?"
+
+
+def strip_fillers(text: str) -> str:
+    """Remove um, uh, hmm and mm, repairing the punctuation and capitalization around them."""
+    result = ""
+    position = 0
+    capitalize = False
+    for match in FILLER.finditer(text):
+        segment = text[position:match.start()]
+        result += segment[:1].upper() + segment[1:] if capitalize else segment
+        position = match.end()
+        head = result.rstrip()
+        capitalize = not head or head[-1] in SENTENCE_END
+        ending = next((mark for mark in match.group("punctuation") if mark in SENTENCE_END), "")
+        if ending and not capitalize:
+            result = head.rstrip(",;:") + ending + " "
+    segment = text[position:]
+    if position and not segment:
+        return result.rstrip(" ,;:")
+    result += segment[:1].upper() + segment[1:] if capitalize else segment
+    return result.strip()
+
+
 @dataclass(frozen=True)
 class CleanupResult:
     text: str

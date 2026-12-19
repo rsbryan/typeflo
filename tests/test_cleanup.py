@@ -2,7 +2,26 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from dictate.cleanup import Cleaner, added_words, rewrote, word_count
+from dictate.cleanup import Cleaner, added_words, rewrote, strip_fillers, word_count
+
+
+class FillerTests(unittest.TestCase):
+    def test_fillers_removed_with_punctuation_repaired(self):
+        cases = {
+            "Um, so I think we should go.": "So I think we should go.",
+            "I think, um, we should go.": "I think, we should go.",
+            "We should uh go. Uh, then eat.": "We should go. Then eat.",
+            "I think so, um. Then we left.": "I think so. Then we left.",
+            "Send it tomorrow, uh": "Send it tomorrow",
+            "Hmm, mm, okay.": "Okay.",
+            "Um.": "",
+        }
+        for spoken, expected in cases.items():
+            self.assertEqual(strip_fillers(spoken), expected)
+
+    def test_real_words_are_kept(self):
+        for text in ("Uh-huh, that works.", "The umbrella and the hummus.", "Mm-hmm.", "Yummy summer drum."):
+            self.assertEqual(strip_fillers(text), text)
 
 
 class CleanupTests(unittest.TestCase):
