@@ -27,7 +27,7 @@ from .hotkey import HoldHotkey, hotkey_label
 from .context import assumed_context, fit_to_context, read_context
 from .inject import Injector
 from .models import CATALOG, catalog
-from .native import Hub, Overlay, RESOURCES, install_edit_menu, launch_at_login, microphones, permissions, request_permission
+from .native import Hub, Overlay, RESOURCES, install_edit_menu, launch_at_login, microphones, permissions, reopen_after_crash, request_permission
 
 
 def reopen_application(self, application, visible):
@@ -70,8 +70,7 @@ class TypefloApp(rumps.App):
         for number in (signal.SIGTERM, signal.SIGHUP):
             signal.signal(number, self.exit_on_signal)
         logging.info("started pid=%s permissions=%s", os.getpid(), json.dumps(permissions()))
-        if config.launch_at_login and getattr(sys, "frozen", False):
-            launch_at_login(True)
+        reopen_after_crash(self.running_marker)
         self.history = History(data_path / "history.sqlite3")
         self.incoming = Queue()
         self.worker = Worker()
