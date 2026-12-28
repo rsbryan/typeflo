@@ -6,7 +6,7 @@ import logging
 import os
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
-from queue import Empty, Queue
+from queue import Empty
 import signal
 import subprocess
 import sys
@@ -16,6 +16,7 @@ from time import perf_counter
 import AppKit as AK
 from Foundation import NSURL
 import objc
+from PyObjCTools import AppHelper
 import rumps
 
 from .app import AlreadyRunning
@@ -26,8 +27,13 @@ from .history import History
 from .hotkey import HoldHotkey, hotkey_label
 from .context import assumed_context, fit_to_context, read_context
 from .inject import Injector
+from .mailbox import Mailbox
 from .models import CATALOG, catalog
 from .native import Hub, Overlay, RESOURCES, install_edit_menu, launch_at_login, microphones, permissions, reopen_after_crash, request_permission
+
+ACTIVE_TICK_SECONDS = .025
+IDLE_TICK_SECONDS = .5
+RESTING_STATES = {"idle", "error"}
 
 
 def reopen_application(self, application, visible):
@@ -72,8 +78,8 @@ class TypefloApp(rumps.App):
         logging.info("started pid=%s permissions=%s", os.getpid(), json.dumps(permissions()))
         reopen_after_crash(self.running_marker)
         self.history = History(data_path / "history.sqlite3")
-        self.incoming = Queue()
-        self.worker = Worker()
+        self.incoming = Mailbox(self.wake)
+        self.worker = Worker(Mailbox(self.wake))
         self.worker.start()
         self.worker.commands.put(("load", config))
         self.state, self.error = "loading", ""
@@ -111,14 +117,32 @@ class TypefloApp(rumps.App):
         AK.NSApplication.sharedApplication().setActivationPolicy_(AK.NSApplicationActivationPolicyRegular)
         self.on_terminate = self.cleanup
         install_edit_menu()
-        self.timer = rumps.Timer(self.tick, .025)
-        self.timer.start()
+        self.idle_timer = rumps.Timer(self.tick, IDLE_TICK_SECONDS)
+        self.active_timer = rumps.Timer(self.tick, ACTIVE_TICK_SECONDS)
+        self.idle_timer.start()
+        self.last_status = None
         self.last_refresh = 0
         self.smoke_started = False
         self.closed = False
         rumps.events.before_start.register(self.hub.show)
         rumps.events.before_quit.register(self.cleanup)
         rumps.events.on_sleep.register(self.cancel)
+
+    def wake(self):
+        """Handle queued work now. Safe to call from any thread."""
+        AppHelper.callAfter(self.tick, None)
+
+    def defer(self, seconds, callback):
+        self.deferred.append((perf_counter() + seconds, callback))
+        self.pace()
+
+    def pace(self):
+        """Run the fast timer only while something is animating or waiting on a short deadline."""
+        busy = self.state not in RESTING_STATES or self.deferred or self.injector.pending
+        if busy and not self.active_timer.is_alive():
+            self.active_timer.start()
+        elif not busy and self.active_timer.is_alive():
+            self.active_timer.stop()
 
     def snapshot(self):
         return {"config": asdict(self.config), "history": self.history.list(), "stats": self.history.stats(),
@@ -130,6 +154,7 @@ class TypefloApp(rumps.App):
                 "conflict": any(str(app.localizedName()) == "Wispr Flow" for app in AK.NSWorkspace.sharedWorkspace().runningApplications())}
 
     def publish(self):
+        self.pace()
         self.hub.send({"state": self.snapshot()})
 
     def toast(self, text, error=False):
@@ -251,7 +276,7 @@ class TypefloApp(rumps.App):
             self.toast("Finish the current dictation first.", True)
             return
         self.restore_focus()
-        self.deferred.append((perf_counter() + .2, lambda: self.paste_text(rows[0]["text"])))
+        self.defer(.2, lambda: self.paste_text(rows[0]["text"]))
 
     def paste_text(self, text):
         front = AK.NSWorkspace.sharedWorkspace().frontmostApplication()
@@ -341,7 +366,7 @@ class TypefloApp(rumps.App):
                     self.stop(force=True)
                 elif self.state == "idle":
                     self.restore_focus()
-                    self.deferred.append((perf_counter() + .2, lambda: self.start(locked=True)))
+                    self.defer(.2, lambda: self.start(locked=True))
             elif action == "cancel":
                 self.cancel()
             elif action == "copy":
@@ -475,7 +500,7 @@ class TypefloApp(rumps.App):
                 self.stop(force=True)
             level = self.worker.recorder.level if self.worker.recorder else 0
             self.overlay.update(self.state, level, self.config.show_overlay, self.locked)
-            if now - self.last_refresh > .5:
+            if now - self.last_refresh >= IDLE_TICK_SECONDS * .9:
                 self.last_refresh = now
                 front = AK.NSWorkspace.sharedWorkspace().frontmostApplication()
                 if front and front.processIdentifier() != os.getpid():
@@ -492,24 +517,29 @@ class TypefloApp(rumps.App):
                 title = {"loading": "◌", "idle": "◉", "recording": "●", "processing": "…", "benchmarking": "…", "error": "!"}.get(self.state, "…")
                 if title != self.title:
                     self.title = title
-                self.status_item.title = f"Hold {hotkey_label(self.config.hotkey)} to dictate" if self.state == "idle" else self.state.capitalize()
-                self.hub.send({"status": self.state, "level": level})
+                status = f"Hold {hotkey_label(self.config.hotkey)} to dictate" if self.state == "idle" else self.state.capitalize()
+                if status != self.last_status:
+                    self.last_status = status
+                    self.status_item.title = status
+                    self.hub.send({"status": self.state})
                 if self.smoke_dir and self.hub.ready and self.state in {"idle", "error"} and not self.smoke_started:
                     self.smoke_started = True
                     self.smoke_next(iter(["home", "insights", "dictionary", "snippets", "style", "models", "settings"]))
         except Exception as error:
             logging.exception("Typeflo event failed")
             self.error = str(error)
+        finally:
+            self.pace()
 
     def smoke_next(self, pages):
         page = next(pages, None)
         if page is None:
-            self.deferred.append((perf_counter() + .3, lambda: self.quit(None)))
+            self.defer(.3, lambda: self.quit(None))
             return
         self.hub.show(page)
         def capture():
             self.hub.snapshot(Path(self.smoke_dir) / f"{page}.png", lambda error: self.smoke_next(pages))
-        self.deferred.append((perf_counter() + .4, capture))
+        self.defer(.4, capture)
 
     def cleanup(self):
         if self.closed:
@@ -534,7 +564,7 @@ class TypefloApp(rumps.App):
 
     def quit(self, _):
         if self.injector.pending:
-            self.deferred.append((perf_counter() + .4, lambda: self.quit(None)))
+            self.defer(.4, lambda: self.quit(None))
             return
         self.cleanup()
         rumps.quit_application()

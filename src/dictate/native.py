@@ -247,7 +247,8 @@ class Overlay:
 
     def update(self, state, level=0, enabled=True, locked=False):
         if not enabled or state not in {"recording", "processing", "cancelling"}:
-            self.panel.orderOut_(None)
+            if self.panel.isVisible():
+                self.panel.orderOut_(None)
             return
         point = AK.NSEvent.mouseLocation()
         screen = next((screen for screen in AK.NSScreen.screens() if AK.NSPointInRect(point, screen.frame())), AK.NSScreen.mainScreen())

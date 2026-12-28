@@ -5,11 +5,25 @@ from threading import Thread
 from time import perf_counter
 
 
+INFERENCE_COMMANDS = {"load", "stop", "benchmark"}
+
+
+def release_inference_memory():
+    """Return freed buffers to macOS.
+
+    MLX keeps every freed buffer for reuse and allows itself most of the Mac's memory. Dictations differ in
+    length, so few buffers fit the next one and the process grows by gigabytes a day without this.
+    """
+    import mlx.core as mx
+
+    mx.clear_cache()
+
+
 class Worker(Thread):
-    def __init__(self):
+    def __init__(self, events=None):
         super().__init__(name="typeflo-inference", daemon=True)
         self.commands = Queue()
-        self.events = Queue()
+        self.events = events if events is not None else Queue()
         self.recorder = None
         self.pipeline = None
 
@@ -73,3 +87,6 @@ class Worker(Thread):
             except Exception as error:
                 logging.exception("%s failed", command)
                 self.events.put(("error", (command, str(error))))
+            finally:
+                if command in INFERENCE_COMMANDS:
+                    release_inference_memory()
