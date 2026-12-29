@@ -28,8 +28,9 @@ from .hotkey import HoldHotkey, hotkey_label
 from .context import assumed_context, fit_to_context, read_context
 from .inject import Injector
 from .mailbox import Mailbox
+from .memory import GIGABYTE
 from .models import CATALOG, catalog
-from .native import Hub, Overlay, RESOURCES, install_edit_menu, launch_at_login, microphones, permissions, reopen_after_crash, request_permission
+from .native import Hub, Overlay, RESOURCES, app_bundle, install_edit_menu, launch_at_login, microphones, permissions, reopen_after_crash, request_permission
 
 ACTIVE_TICK_SECONDS = .025
 IDLE_TICK_SECONDS = .5
@@ -124,6 +125,7 @@ class TypefloApp(rumps.App):
         self.last_refresh = 0
         self.smoke_started = False
         self.closed = False
+        self.restart_due = False
         rumps.events.before_start.register(self.hub.show)
         rumps.events.before_quit.register(self.cleanup)
         rumps.events.on_sleep.register(self.cancel)
@@ -439,6 +441,9 @@ class TypefloApp(rumps.App):
                 logging.info("benchmark %s", json.dumps(result.timings))
             self.state = "idle"
             self.toast("Benchmark complete. Three runs saved to Insights.")
+        elif kind == "bloated":
+            logging.warning("memory reached %.1f GB; restarting once idle", payload / GIGABYTE)
+            self.restart_due = True
         elif kind == "error":
             command, self.error = payload
             self.pending_config = None
@@ -496,6 +501,8 @@ class TypefloApp(rumps.App):
                         self.model_catalog = catalog(self.config)
                         self.toast("Model downloaded. Select Use model to load it." if not code else "Download failed. " + error, bool(code))
                         self.publish()
+            if self.restart_due and app_bundle() and self.state in RESTING_STATES and not self.injector.pending:
+                self.exit_for_reopen(0)
             if self.state == "recording" and now - self.pressed_at >= MAX_SECONDS:
                 self.stop(force=True)
             level = self.worker.recorder.level if self.worker.recorder else 0
@@ -558,9 +565,13 @@ class TypefloApp(rumps.App):
 
     def exit_on_signal(self, number, frame):
         logging.warning("exiting on signal %s", signal.Signals(number).name)
+        self.exit_for_reopen(128 + number)
+
+    def exit_for_reopen(self, code):
+        """Exit with the running marker in place, which tells the watcher to open the app again."""
         self.cleanup()
         self.running_marker.touch()
-        os._exit(128 + number)
+        os._exit(code)
 
     def quit(self, _):
         if self.injector.pending:

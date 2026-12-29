@@ -55,6 +55,7 @@ def microphones():
 
 LOGIN_LABEL = "local.typeflo.login"
 SUPERVISOR_POLL_SECONDS = 2
+MINIMUM_UPTIME_SECONDS = 60
 
 
 def app_bundle():
@@ -76,16 +77,24 @@ def launch_at_login(enabled):
         path.unlink()
 
 
+WATCHER_SCRIPT = f"""
+started=$(date +%s)
+while kill -0 "$1" 2>/dev/null; do sleep {SUPERVISOR_POLL_SECONDS}; done
+[ $(($(date +%s) - started)) -ge "$4" ] && [ -e "$2" ] && open -g "$3"
+"""
+
+
 def reopen_after_crash(running_marker):
     """Start a detached watcher that reopens the app if this process dies while its running marker still exists.
 
-    A clean exit removes the marker first, so Quit stays quit.
+    A clean exit removes the marker first, so Quit stays quit. An app that dies within MINIMUM_UPTIME_SECONDS stays
+    closed: reopening it would load the model and crash again, forever.
     """
     bundle = app_bundle()
     if not bundle:
         return
-    script = f'while kill -0 "$1" 2>/dev/null; do sleep {SUPERVISOR_POLL_SECONDS}; done; [ -e "$2" ] && open -g "$3"'
-    subprocess.Popen(["/bin/sh", "-c", script, "typeflo-supervisor", str(os.getpid()), str(running_marker), str(bundle)],
+    subprocess.Popen(["/bin/sh", "-c", WATCHER_SCRIPT, "typeflo-supervisor", str(os.getpid()), str(running_marker), str(bundle),
+                      str(MINIMUM_UPTIME_SECONDS)],
                      start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                      stderr=subprocess.DEVNULL)
 

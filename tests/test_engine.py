@@ -3,6 +3,7 @@ from unittest.mock import Mock, patch
 
 from dictate.engine import Worker
 from dictate.mailbox import Mailbox
+from dictate.memory import MAX_GROWTH_BYTES, footprint_bytes
 
 
 class MailboxTests(unittest.TestCase):
@@ -44,6 +45,23 @@ class WorkerMemoryTests(unittest.TestCase):
     def test_cancelling_does_not_touch_the_model(self):
         _, release = self.run_commands(("cancel", 1))
         release.assert_not_called()
+
+    def growth_events(self, loaded, after_dictation):
+        worker = Worker()
+        with patch("dictate.engine.footprint_bytes", side_effect=[loaded, after_dictation]):
+            worker.check_growth("load")
+            worker.check_growth("stop")
+        return list(worker.events.queue)
+
+    def test_memory_that_does_not_come_back_is_reported(self):
+        grown = 1 + MAX_GROWTH_BYTES + 1
+        self.assertEqual(self.growth_events(1, grown), [("bloated", grown)])
+
+    def test_a_large_model_is_not_reported_as_growth(self):
+        self.assertEqual(self.growth_events(20_000_000_000, 21_000_000_000), [])
+
+    def test_footprint_reads_this_process(self):
+        self.assertGreater(footprint_bytes(), 1_000_000)
 
 
 if __name__ == "__main__":

@@ -4,19 +4,9 @@ import logging
 from threading import Thread
 from time import perf_counter
 
+from .memory import MAX_GROWTH_BYTES, footprint_bytes, limit_inference_cache, release_inference_memory
 
 INFERENCE_COMMANDS = {"load", "stop", "benchmark"}
-
-
-def release_inference_memory():
-    """Return freed buffers to macOS.
-
-    MLX keeps every freed buffer for reuse and allows itself most of the Mac's memory. Dictations differ in
-    length, so few buffers fit the next one and the process grows by gigabytes a day without this.
-    """
-    import mlx.core as mx
-
-    mx.clear_cache()
 
 
 class Worker(Thread):
@@ -26,11 +16,13 @@ class Worker(Thread):
         self.events = events if events is not None else Queue()
         self.recorder = None
         self.pipeline = None
+        self.loaded_bytes = None
 
     def run(self):
         from .app import Pipeline
         from .audio import Recorder, read_wav
 
+        limit_inference_cache()
         microphone = None
         while True:
             command, payload = self.commands.get()
@@ -90,3 +82,16 @@ class Worker(Thread):
             finally:
                 if command in INFERENCE_COMMANDS:
                     release_inference_memory()
+                    self.check_growth(command)
+
+    def check_growth(self, command):
+        """Report memory that a finished command failed to give back, measured from the loaded model."""
+        try:
+            footprint = footprint_bytes()
+        except OSError:
+            logging.exception("Memory check failed")
+            return
+        if command == "load" or self.loaded_bytes is None:
+            self.loaded_bytes = footprint
+        elif footprint - self.loaded_bytes > MAX_GROWTH_BYTES:
+            self.events.put(("bloated", footprint))
